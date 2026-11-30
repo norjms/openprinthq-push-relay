@@ -20,9 +20,12 @@ How the encryption works: [docs/encryption.md](docs/encryption.md).
 ## API
 
 - `POST /v1/send` `{"platform": "apns"|"fcm", "token", "sealed", "urgent", "collapse", "apns_env", "apns_topic"}`.
-  200 sent; 410 the device is gone (the hub forgets it); 422 not a sealed envelope or not a valid token;
-  429 rate limited; 502 Apple or Google refused it; 503 this relay has no key for that platform.
-- `GET /status`: version, which platforms it can send to, whether the delivery log is on, where the source is.
+  200 sent; 401 the relay has access keys (`RELAY_ACCESS_KEYS`) and the call did not send one of them; 410 the
+  device is gone (the hub forgets it); 422 not a sealed envelope or not a valid token; 429 rate limited;
+  502 Apple or Google refused it; 503 this relay has no key for that platform.
+- `GET /status`: version, which platforms it can send to, whether the delivery log is on, whether an access key is
+  needed, where the source is.
+- `GET /healthz`: `{"ok": true}` while the relay runs.
 - `GET /v1/counts`: messages sent, gone and failed since start, in total.
 
 ## Running your own
@@ -32,7 +35,7 @@ Anyone can run a relay for their own build of the app: it needs that build's App
 | Variable | |
 |---|---|
 | `APNS_KEY_FILE`, `APNS_KEY_ID`, `APNS_TEAM_ID` | an Apple Push Notifications key (.p8), its key ID and the developer team ID |
-| `APNS_TOPICS` | the app bundle IDs it may send to, comma separated |
+| `APNS_TOPICS` | the app bundle IDs it may send to, comma separated (the OpenPrintHQ app is `com.openprinthq.app` since its 0.12.0) |
 | `FCM_SERVICE_ACCOUNT_FILE` | a Firebase project service account key (JSON) |
 | `RELAY_DELIVERY_LOG` | `on` to log deliveries (see above); off by default |
 | `RELAY_ACCESS_KEYS` | optional: callers must send `Authorization: Bearer <one of these>` |
