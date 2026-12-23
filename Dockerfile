@@ -3,7 +3,10 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt && useradd -r -u 10001 relay
+# The system's own updates. A new date here is what brings newer ones in.
+ARG OS_UPDATES=2026-12-23
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir -r requirements.txt && pip uninstall -y -q --root-user-action=ignore pip && useradd -r -u 10001 relay
 COPY relay ./relay
 USER relay
 EXPOSE 8080
