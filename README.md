@@ -11,7 +11,7 @@ to this relay; the relay hands them to Apple or Google; the app decrypts them on
 
 | | |
 |---|---|
-| Sees | a device push token, sealed bytes it has no key for, whether the alert is urgent, an opaque collapse tag, the caller's IP address while the request is open |
+| Sees | a device push token, sealed bytes it has no key for, the number for an Apple TV's icon, whether the alert is urgent, an opaque collapse tag, the caller's IP address while the request is open |
 | Keeps | nothing: no database, no files, no request log. Rate limit counters live in memory and are gone on restart |
 | Delivery log | off unless `RELAY_DELIVERY_LOG=on`. When on, one line per delivery on standard output: time, platform, a 12-character hash of the device token, size, result, time taken. Never the message, never an IP address. Meant for testing; `GET /status` says whether it is on |
 
@@ -23,7 +23,11 @@ How the encryption works: [docs/encryption.md](docs/encryption.md).
   200 sent; 401 the relay has access keys (`RELAY_ACCESS_KEYS`) and the call did not send one of them; 410 the
   device is gone (the hub forgets it); 422 not a sealed envelope or not a valid token; 429 rate limited;
   502 Apple or Google refused it; 503 this relay has no key for that platform.
-- `GET /status`: version, which platforms it can send to, whether the delivery log is on, whether an access key is
+  - With `"live": {"event": "start"|"update"|"end", "type", "stale_at", "dismiss_at"}` it goes to an iPhone's Live Activity, the
+    print status on the lock screen. What that shows is in `sealed`, as with an alert.
+  - `"badge": 3` in place of `sealed` sets the number on the app's icon and shows nothing else. It is for an Apple TV, which
+    can't show a message. The number is the one thing the relay and Apple can read.
+- `GET /status`: version, which platforms it can send to (not Apple when Apple refuses the key), what it can send besides alerts, whether the delivery log is on, whether an access key is
   needed, where the source is.
 - `GET /healthz`: `{"ok": true}` while the relay runs.
 - `GET /v1/counts`: messages sent, gone and failed since start, in total.
