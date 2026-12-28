@@ -8,6 +8,7 @@ no database, no files, no request log. Counters for rate limits live in memory a
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import json
 import re
@@ -24,14 +25,26 @@ from .apns import Apns
 from .config import Config
 
 MAX_SEALED = 3000  # characters of base64; APNs allows 4 KB for the whole payload
-APNS_TOKEN = re.compile(r"^[0-9a-fA-F]{64,200}$")
+APNS_TOKEN = re.compile(r"^[0-9a-fA-F]{64,400}$")  # a Live Activity's are longer than a device's
 FCM_TOKEN = re.compile(r"^[A-Za-z0-9_:\-]{20,4096}$")
+
+
+class LiveBody(BaseModel):
+    """How the prints are going, on an iPhone's lock screen (a Live Activity). The state itself is in `sealed`."""
+
+    event: str = Field(pattern="^(start|update|end)$")
+    type: str = Field(default="PrintsAttributes", pattern="^[A-Za-z][A-Za-z0-9]{0,60}$")
+    stale_at: int | None = Field(default=None, ge=0)
+    dismiss_at: int | None = Field(default=None, ge=0)
 
 
 class SendBody(BaseModel):
     platform: str = Field(pattern="^(apns|fcm)$")
     token: str = Field(max_length=4096)
-    sealed: str = Field(max_length=MAX_SEALED)
+    sealed: str | None = Field(default=None, max_length=MAX_SEALED)
+    live: LiveBody | None = None
+    # A number on the app's icon and nothing else, for an Apple TV, which cannot show a message.
+    badge: int | None = Field(default=None, ge=0, le=9999)
     urgent: bool = False
     # An opaque tag so a newer message replaces an older one on the phone. The hub sends a hash, never a name.
     collapse: str | None = Field(default=None, max_length=64, pattern="^[A-Za-z0-9_-]*$")
@@ -59,11 +72,35 @@ class Limiter:
         return True
 
 
+def _envelope(sealed: str) -> bytes:
+    try:
+        raw = base64.urlsafe_b64decode(sealed + "=" * (-len(sealed) % 4))
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "sealed must be base64url") from None
+    if len(raw) < 1 + 32 + 12 + 16 or raw[0] != 1:
+        raise HTTPException(422, "sealed is not a version 1 envelope")
+    return raw
+
+
 def create_app(cfg: Config | None = None, apns=None, fcm=None) -> FastAPI:
     cfg = cfg or Config()
-    app = FastAPI(title="OpenPrintHQ push relay", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     if apns is None and cfg.apns_ready:
         apns = Apns(cfg)
+
+    @contextlib.asynccontextmanager
+    async def start(_: FastAPI):
+        if isinstance(apns, Apns):
+            await apns.check()
+        yield
+
+    app = FastAPI(
+        title="OpenPrintHQ push relay",
+        version=__version__,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=start,
+    )
     if fcm is None and cfg.fcm_ready:
         from .fcm import Fcm
 
@@ -90,8 +127,9 @@ def create_app(cfg: Config | None = None, apns=None, fcm=None) -> FastAPI:
         return {
             "service": "openprinthq-push-relay",
             "version": __version__,
-            "apns": bool(apns),
+            "apns": bool(apns) and not getattr(apns, "refused", False),
             "fcm": bool(fcm),
+            "features": ["live", "badge"],
             "delivery_log": cfg.delivery_log,
             "stores": "nothing: no database, no files, no request log",
             "encryption": "end to end: X25519, HKDF-SHA256, ChaCha20-Poly1305; the relay has no key",
@@ -114,12 +152,14 @@ def create_app(cfg: Config | None = None, apns=None, fcm=None) -> FastAPI:
             raise HTTPException(429, "too many messages from this address")
         if not limiter.allow("dev:" + hashlib.sha256(body.token.encode()).hexdigest(), cfg.per_device_per_minute):
             raise HTTPException(429, "too many messages to this device")
-        try:
-            raw = base64.urlsafe_b64decode(body.sealed + "=" * (-len(body.sealed) % 4))
-        except (binascii.Error, ValueError):
-            raise HTTPException(422, "sealed must be base64url") from None
-        if len(raw) < 1 + 32 + 12 + 16 or raw[0] != 1:
-            raise HTTPException(422, "sealed is not a version 1 envelope")
+        extra = {}
+        if body.live or body.badge is not None:
+            if body.platform != "apns":
+                raise HTTPException(422, "only Apple's phones have a live status and only its devices a badge")
+            if body.badge is not None and (body.sealed or body.live):
+                raise HTTPException(422, "a badge goes alone")
+            extra = {"live": body.live.model_dump()} if body.live else {"badge": body.badge}
+        raw = b"" if body.badge is not None else _envelope(body.sealed or "")
         if body.platform == "apns":
             if not apns:
                 raise HTTPException(503, "this relay has no Apple key")
@@ -140,6 +180,7 @@ def create_app(cfg: Config | None = None, apns=None, fcm=None) -> FastAPI:
                     env=body.apns_env,
                     urgent=body.urgent,
                     collapse=body.collapse,
+                    **extra,
                 )
             else:
                 result, code = await fcm.send(body.token, body.sealed, urgent=body.urgent, collapse=body.collapse)

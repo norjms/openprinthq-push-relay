@@ -92,41 +92,84 @@ def test_delivery_log_only_when_on(on, capsys):
         assert TOKEN not in out and env not in out
 
 
-def test_apns_request_shape():
-    seen = {}
-
-    def handler(req: httpx.Request):
-        seen["url"], seen["headers"], seen["body"] = str(req.url), req.headers, json.loads(req.content)
-        return httpx.Response(200)
-
-    import os
-    import tempfile
-
+@pytest.fixture
+def apple(tmp_path):
+    """The relay with a key of its own and an Apple that answers what the test wants; the requests it got."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
-    k = ec.generate_private_key(ec.SECP256R1()).private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-    )
-    with tempfile.NamedTemporaryFile("wb", suffix=".p8", delete=False) as f:
-        f.write(k)
-    try:
-        from relay.apns import Apns
+    from relay.apns import Apns
 
-        cfg = Config(apns_key_file=f.name, apns_key_id="KEY", apns_team_id="TEAM", apns_topics=["us.artisanprints.hub"])
-        a = Apns(cfg, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-        env = sealed()
-        c = make(cfg, apns=a)
-        body = {"platform": "apns", "token": TOKEN, "sealed": env, "collapse": "abc"}
-        assert c.post("/v1/send", json=body).status_code == 200
-    finally:
-        os.unlink(f.name)
+    key = tmp_path / "k.p8"
+    key.write_bytes(
+        ec.generate_private_key(ec.SECP256R1()).private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
+    cfg = Config(apns_key_file=str(key), apns_key_id="KEY", apns_team_id="TEAM", apns_topics=["us.artisanprints.hub"])
+    got, answer = [], {"now": httpx.Response(200)}
+
+    def handler(req: httpx.Request):
+        got.append({"url": str(req.url), "headers": req.headers, "body": json.loads(req.content)})
+        return answer["now"]
+
+    a = Apns(cfg, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    return create_app(cfg, apns=a), got, answer
+
+
+def test_apns_request_shape(apple):
+    app, got, _ = apple
+    env = sealed()
+    body = {"platform": "apns", "token": TOKEN, "sealed": env, "collapse": "abc"}
+    assert TestClient(app).post("/v1/send", json=body).status_code == 200
+    seen = got[-1]
     assert seen["url"] == f"https://api.push.apple.com/3/device/{TOKEN}"
     assert seen["headers"]["apns-topic"] == "us.artisanprints.hub"
     assert seen["headers"]["apns-collapse-id"] == "abc"
     assert seen["body"]["e"] == env
     assert seen["body"]["aps"]["mutable-content"] == 1
     assert "Print finished" not in json.dumps(seen["body"])
+
+
+def test_a_live_status_stays_sealed(apple):
+    app, got, _ = apple
+    env = sealed()
+    body = {"platform": "apns", "token": "b" * 160, "sealed": env, "urgent": True}
+    c = TestClient(app)
+    for live in ({"event": "start"}, {"event": "update", "stale_at": 99}, {"event": "end", "dismiss_at": 5}):
+        assert c.post("/v1/send", json={**body, "live": live}).status_code == 200
+    start, update, end = (g["body"]["aps"] for g in got)
+    assert {g["headers"]["apns-topic"] for g in got} == {"us.artisanprints.hub.push-type.liveactivity"}
+    assert {g["headers"]["apns-push-type"] for g in got} == {"liveactivity"}
+    assert all(a["content-state"] == {"e": env} for a in (start, update, end))
+    assert (
+        start["attributes-type"] == "PrintsAttributes"
+        and start["attributes"] == {}
+        and start["alert"]["title"] == "OpenPrintHQ"
+    )
+    assert update["stale-date"] == 99 and "alert" not in update
+    assert end["dismissal-date"] == 5
+
+
+def test_a_badge_is_a_number_and_nothing_else(apple):
+    app, got, _ = apple
+    c = TestClient(app)
+    assert c.post("/v1/send", json={"platform": "apns", "token": TOKEN, "badge": 0}).status_code == 200
+    assert got[-1]["body"] == {"aps": {"badge": 0}}
+    for wrong in ({"badge": 2, "sealed": sealed()}, {"badge": -1}, {}, {"live": {"event": "start"}}):
+        assert c.post("/v1/send", json={"platform": "apns", "token": TOKEN, **wrong}).status_code == 422
+    assert c.post("/v1/send", json={"platform": "fcm", "token": "x" * 40, "badge": 1}).status_code == 422
+
+
+def test_status_says_when_apple_refuses_the_key(apple):
+    app, got, answer = apple
+    answer["now"] = httpx.Response(400, json={"reason": "BadDeviceToken"})
+    with TestClient(app) as c:
+        assert c.get("/status").json()["apns"] is True
+    assert got[-1]["url"].endswith("/" + "0" * 64)
+    answer["now"] = httpx.Response(403, json={"reason": "InvalidProviderToken"})
+    with TestClient(app) as c:
+        assert c.get("/status").json()["apns"] is False
 
 
 def test_fcm_unregistered_is_gone(tmp_path):
