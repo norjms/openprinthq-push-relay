@@ -36,6 +36,10 @@ class LiveBody(BaseModel):
     type: str = Field(default="PrintsAttributes", pattern="^[A-Za-z][A-Za-z0-9]{0,60}$")
     stale_at: int | None = Field(default=None, ge=0)
     dismiss_at: int | None = Field(default=None, ge=0)
+    # An update that is heard and, in a car, comes up on its screen. Apple sees a fixed line with it. `sound` names a
+    # sound file on the phone; the hub sends an opaque name.
+    alert: bool = False
+    sound: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}\.caf$")
 
 
 class SendBody(BaseModel):
@@ -129,7 +133,7 @@ def create_app(cfg: Config | None = None, apns=None, fcm=None) -> FastAPI:
             "version": __version__,
             "apns": bool(apns) and not getattr(apns, "refused", False),
             "fcm": bool(fcm),
-            "features": ["live", "badge"],
+            "features": ["live", "badge", "car"],
             "delivery_log": cfg.delivery_log,
             "stores": "nothing: no database, no files, no request log",
             "encryption": "end to end: X25519, HKDF-SHA256, ChaCha20-Poly1305; the relay has no key",

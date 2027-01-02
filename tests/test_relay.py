@@ -151,6 +151,28 @@ def test_a_live_status_stays_sealed(apple):
     assert end["dismissal-date"] == 5
 
 
+def test_an_alert_for_a_car_says_nothing_to_apple(apple):
+    app, got, _ = apple
+    env = sealed()
+    c = TestClient(app)
+    assert "car" in c.get("/status").json()["features"]
+    body = {"platform": "apns", "token": "b" * 160, "sealed": env, "urgent": True}
+    for live in (
+        {"event": "update", "alert": True, "sound": "0123456789abcdef.caf"},
+        {"event": "start", "alert": True},
+        {"event": "update"},
+    ):
+        assert c.post("/v1/send", json={**body, "live": live}).status_code == 200
+    said, first, plain = (g["body"]["aps"] for g in got[-3:])
+    line = {"title": "OpenPrintHQ", "body": "News from your printers"}
+    assert said["alert"] == {**line, "sound": "0123456789abcdef.caf"} and said["content-state"] == {"e": env}
+    assert first["alert"] == {**line, "sound": "default"} and first["attributes-type"] == "PrintsAttributes"
+    assert "alert" not in plain
+    for sound in ("H2D finished.caf", "../x.caf", "0123456789abcdef", "0123456789abcdef.caf\n"):
+        r = c.post("/v1/send", json={**body, "live": {"event": "update", "alert": True, "sound": sound}})
+        assert r.status_code == 422, sound
+
+
 def test_a_badge_is_a_number_and_nothing_else(apple):
     app, got, _ = apple
     c = TestClient(app)
