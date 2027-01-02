@@ -24,7 +24,9 @@ How the encryption works: [docs/encryption.md](docs/encryption.md).
   device is gone (the hub forgets it); 422 not a sealed envelope or not a valid token; 429 rate limited;
   502 Apple or Google refused it; 503 this relay has no key for that platform.
   - With `"live": {"event": "start"|"update"|"end", "type", "stale_at", "dismiss_at"}` it goes to an iPhone's Live Activity, the
-    print status on the lock screen. What that shows is in `sealed`, as with an alert.
+    print status on the lock screen. What that shows is in `sealed`, as with an alert. `"alert": true` in it makes the phone
+    sound and a car's screen show it; Apple sees the line "News from your printers" with it. `"sound"` is the opaque name of a
+    sound file on the phone.
   - `"badge": 3` in place of `sealed` sets the number on the app's icon and shows nothing else. It is for an Apple TV, which
     can't show a message. The number is the one thing the relay and Apple can read.
 - `GET /status`: version, which platforms it can send to (not Apple when Apple refuses the key), what it can send besides alerts, whether the delivery log is on, whether an access key is

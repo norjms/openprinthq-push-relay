@@ -119,6 +119,12 @@ def live_status(sealed: str, live: dict) -> dict:
     if live["event"] == "start":  # Apple wants a line to show with it, and the app's own name for what starts
         aps |= {"attributes-type": live["type"], "attributes": {}}
         aps["alert"] = {"title": "OpenPrintHQ", "body": "How your prints are going"}
+    if live.get("alert"):
+        aps["alert"] = {
+            "title": "OpenPrintHQ",
+            "body": "News from your printers",
+            "sound": live.get("sound") or "default",
+        }
     return aps
 
 
